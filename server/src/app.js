@@ -1,6 +1,7 @@
 import cors from 'cors';
 import express from 'express';
 import authRoutes from './routes/authRoutes.js';
+import resourceRoutes from './routes/resourceRoutes.js';
 
 const app = express();
 
@@ -12,6 +13,7 @@ app.get('/api/health', (req, res) => {
 });
 
 app.use('/api/auth', authRoutes);
+app.use('/api/resources', resourceRoutes);
 
 app.use((req, res, next) => {
   const error = new Error('Route not found');
