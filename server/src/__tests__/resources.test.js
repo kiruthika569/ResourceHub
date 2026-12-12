@@ -71,6 +71,24 @@ function tokenFor(user = student) {
   return createAuthToken(user);
 }
 
+function transactionSession(overrides = {}) {
+  let inTransaction = false;
+  return {
+    startTransaction: vi.fn(() => {
+      inTransaction = true;
+    }),
+    commitTransaction: vi.fn(async () => {
+      inTransaction = false;
+    }),
+    abortTransaction: vi.fn(async () => {
+      inTransaction = false;
+    }),
+    inTransaction: vi.fn(() => inTransaction),
+    endSession: vi.fn(),
+    ...overrides,
+  };
+}
+
 beforeEach(() => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
@@ -294,6 +312,186 @@ describe('admin resource management', () => {
     expect(session.commitTransaction).not.toHaveBeenCalled();
     expect(session.abortTransaction).toHaveBeenCalledOnce();
     expect(Resource.findOneAndUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not report successful deactivation when its bookingVersion update loses a race', async () => {
+    const session = {
+      startTransaction: vi.fn(),
+      commitTransaction: vi.fn().mockResolvedValue(undefined),
+      abortTransaction: vi.fn().mockResolvedValue(undefined),
+      endSession: vi.fn().mockResolvedValue(undefined),
+    };
+    vi.spyOn(mongoose, 'startSession').mockResolvedValue(session);
+    Resource.findOneAndUpdate
+      .mockResolvedValueOnce({ ...resource, bookingVersion: 1 })
+      .mockResolvedValueOnce(null);
+    Booking.findOne.mockReturnValue({
+      session: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue(null),
+    });
+
+    const response = await request(app)
+      .delete(`/api/resources/${validId}`)
+      .set('Authorization', `Bearer ${tokenFor(admin)}`);
+
+    expect(response.status).toBe(409);
+    expect(response.body.message).toMatch(/changed during deactivation/i);
+    expect(session.commitTransaction).not.toHaveBeenCalled();
+    expect(session.abortTransaction).toHaveBeenCalledOnce();
+    expect(session.endSession).toHaveBeenCalledOnce();
+  });
+
+  it('retries a transient deactivation write conflict and rechecks booking state', async () => {
+    const transient = Object.assign(new Error('write conflict'), {
+      errorLabels: ['TransientTransactionError'],
+    });
+    const session = transactionSession();
+    vi.spyOn(mongoose, 'startSession').mockResolvedValue(session);
+    Resource.findOneAndUpdate
+      .mockRejectedValueOnce(transient)
+      .mockResolvedValueOnce({ ...resource, bookingVersion: 1 })
+      .mockResolvedValueOnce({ ...resource, bookingVersion: 1, isActive: false });
+    Booking.findOne.mockReturnValue({
+      session: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue(null),
+    });
+
+    const response = await request(app)
+      .delete(`/api/resources/${validId}`)
+      .set('Authorization', `Bearer ${tokenFor(admin)}`);
+
+    expect(response.status).toBe(200);
+    expect(session.startTransaction).toHaveBeenCalledTimes(2);
+    expect(Resource.findOneAndUpdate).toHaveBeenCalledTimes(3);
+    expect(Booking.findOne).toHaveBeenCalledOnce();
+    expect(session.abortTransaction).toHaveBeenCalledOnce();
+    expect(session.commitTransaction).toHaveBeenCalledOnce();
+    expect(session.endSession).toHaveBeenCalledOnce();
+  });
+
+  it('returns 409 when a booking appears before the retried deactivation check', async () => {
+    const transient = Object.assign(new Error('write conflict'), {
+      errorLabels: ['TransientTransactionError'],
+    });
+    const session = transactionSession();
+    vi.spyOn(mongoose, 'startSession').mockResolvedValue(session);
+    Resource.findOneAndUpdate
+      .mockRejectedValueOnce(transient)
+      .mockResolvedValueOnce({ ...resource, bookingVersion: 1 });
+    Booking.findOne.mockReturnValue({
+      session: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue({ status: 'pending' }),
+    });
+
+    const response = await request(app)
+      .delete(`/api/resources/${validId}`)
+      .set('Authorization', `Bearer ${tokenFor(admin)}`);
+
+    expect(response.status).toBe(409);
+    expect(response.body.message).toMatch(/pending or approved future bookings/i);
+    expect(session.startTransaction).toHaveBeenCalledTimes(2);
+    expect(Booking.findOne).toHaveBeenCalledOnce();
+    expect(Resource.findOneAndUpdate).toHaveBeenCalledTimes(2);
+    expect(session.abortTransaction).toHaveBeenCalledTimes(2);
+    expect(session.commitTransaction).not.toHaveBeenCalled();
+    expect(session.endSession).toHaveBeenCalledOnce();
+  });
+
+  it('returns a controlled 503 after transient deactivation retries are exhausted', async () => {
+    const transient = Object.assign(new Error('write conflict'), {
+      errorLabels: ['TransientTransactionError'],
+    });
+    const session = transactionSession();
+    vi.spyOn(mongoose, 'startSession').mockResolvedValue(session);
+    Resource.findOneAndUpdate.mockRejectedValue(transient);
+
+    const response = await request(app)
+      .delete(`/api/resources/${validId}`)
+      .set('Authorization', `Bearer ${tokenFor(admin)}`);
+
+    expect(response.status).toBe(503);
+    expect(response.body.message).toMatch(/concurrent updates/i);
+    expect(session.startTransaction).toHaveBeenCalledTimes(3);
+    expect(Resource.findOneAndUpdate).toHaveBeenCalledTimes(3);
+    expect(session.abortTransaction).toHaveBeenCalledTimes(3);
+    expect(session.commitTransaction).not.toHaveBeenCalled();
+    expect(session.endSession).toHaveBeenCalledOnce();
+  });
+
+  it('preserves non-transient database errors as generic server errors', async () => {
+    const databaseError = new Error('database unavailable');
+    const session = transactionSession();
+    vi.spyOn(mongoose, 'startSession').mockResolvedValue(session);
+    Resource.findOneAndUpdate.mockRejectedValue(databaseError);
+
+    const response = await request(app)
+      .delete(`/api/resources/${validId}`)
+      .set('Authorization', `Bearer ${tokenFor(admin)}`);
+
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({ message: 'Internal server error' });
+    expect(session.startTransaction).toHaveBeenCalledOnce();
+    expect(session.abortTransaction).toHaveBeenCalledOnce();
+    expect(session.endSession).toHaveBeenCalledOnce();
+  });
+
+  it('retries an ambiguous commit on the same transaction without replaying writes', async () => {
+    const unknownCommit = Object.assign(new Error('unknown commit result'), {
+      errorLabels: ['UnknownTransactionCommitResult'],
+    });
+    const session = transactionSession({
+      commitTransaction: vi.fn()
+        .mockRejectedValueOnce(unknownCommit)
+        .mockImplementationOnce(async () => {}),
+    });
+    vi.spyOn(mongoose, 'startSession').mockResolvedValue(session);
+    Resource.findOneAndUpdate
+      .mockResolvedValueOnce({ ...resource, bookingVersion: 1 })
+      .mockResolvedValueOnce({ ...resource, bookingVersion: 1, isActive: false });
+    Booking.findOne.mockReturnValue({
+      session: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue(null),
+    });
+
+    const response = await request(app)
+      .delete(`/api/resources/${validId}`)
+      .set('Authorization', `Bearer ${tokenFor(admin)}`);
+
+    expect(response.status).toBe(200);
+    expect(session.startTransaction).toHaveBeenCalledOnce();
+    expect(Resource.findOneAndUpdate).toHaveBeenCalledTimes(2);
+    expect(session.commitTransaction).toHaveBeenCalledTimes(2);
+    expect(session.abortTransaction).not.toHaveBeenCalled();
+    expect(session.endSession).toHaveBeenCalledOnce();
+  });
+
+  it('returns controlled 503 for exhausted ambiguous commits without retrying the transaction body', async () => {
+    const unknownCommit = Object.assign(new Error('unknown commit result'), {
+      errorLabels: ['UnknownTransactionCommitResult'],
+    });
+    const session = transactionSession({
+      commitTransaction: vi.fn().mockRejectedValue(unknownCommit),
+    });
+    vi.spyOn(mongoose, 'startSession').mockResolvedValue(session);
+    Resource.findOneAndUpdate
+      .mockResolvedValueOnce({ ...resource, bookingVersion: 1 })
+      .mockResolvedValueOnce({ ...resource, bookingVersion: 1, isActive: false });
+    Booking.findOne.mockReturnValue({
+      session: vi.fn().mockReturnThis(),
+      lean: vi.fn().mockResolvedValue(null),
+    });
+
+    const response = await request(app)
+      .delete(`/api/resources/${validId}`)
+      .set('Authorization', `Bearer ${tokenFor(admin)}`);
+
+    expect(response.status).toBe(503);
+    expect(response.body.message).toMatch(/commit outcome is unknown/i);
+    expect(session.startTransaction).toHaveBeenCalledOnce();
+    expect(Resource.findOneAndUpdate).toHaveBeenCalledTimes(2);
+    expect(session.commitTransaction).toHaveBeenCalledTimes(3);
+    expect(session.abortTransaction).not.toHaveBeenCalled();
+    expect(session.endSession).toHaveBeenCalledOnce();
   });
 
   it('does not expose inactive resource status filtering to student or faculty roles', async () => {

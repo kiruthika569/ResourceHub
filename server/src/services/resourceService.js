@@ -4,6 +4,8 @@ import Resource from '../models/Resource.js';
 
 const ACTIVE_BOOKING_STATUSES = ['pending', 'approved'];
 const PAGE_SIZE_DEFAULT = 10;
+const MAX_DEACTIVATION_ATTEMPTS = 3;
+const MAX_COMMIT_ATTEMPTS = 3;
 
 export class ResourceError extends Error {
   constructor(message, status) {
@@ -14,6 +16,40 @@ export class ResourceError extends Error {
 
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function hasErrorLabel(error, label) {
+  return (
+    error?.hasErrorLabel?.(label) ||
+    error?.errorLabels?.includes(label)
+  );
+}
+
+function isTransientTransactionError(error) {
+  return hasErrorLabel(error, 'TransientTransactionError') || error?.code === 112;
+}
+
+function isUnknownCommitResult(error) {
+  return hasErrorLabel(error, 'UnknownTransactionCommitResult');
+}
+
+async function commitWithRetry(session) {
+  for (let attempt = 1; attempt <= MAX_COMMIT_ATTEMPTS; attempt += 1) {
+    try {
+      await session.commitTransaction();
+      return;
+    } catch (error) {
+      if (!isUnknownCommitResult(error)) throw error;
+      if (attempt === MAX_COMMIT_ATTEMPTS) {
+        const commitError = new ResourceError(
+          'Resource deactivation commit outcome is unknown; verify resource state before retrying',
+          503
+        );
+        commitError.commitOutcomeUnknown = true;
+        throw commitError;
+      }
+    }
+  }
 }
 
 export async function listResources({ query, isAdmin }) {
@@ -68,44 +104,63 @@ export async function updateResource(id, fields) {
 
 export async function deactivateResource(id) {
   const session = await mongoose.startSession();
-  let deactivated;
   try {
-    session.startTransaction();
-    const resource = await Resource.findOneAndUpdate(
-      { _id: id, isActive: true },
-      { $inc: { bookingVersion: 1 } },
-      { new: true, session }
-    );
-    if (!resource) {
-      const existing = await Resource.findById(id).session(session).lean();
-      if (!existing) throw new ResourceError('Resource not found', 404);
-      deactivated = existing;
-    } else {
-      const activeBooking = await Booking.findOne({
-        resourceId: id,
-        status: { $in: ACTIVE_BOOKING_STATUSES },
-        endAt: { $gt: new Date() },
-      })
-        .session(session)
-        .lean();
-      if (activeBooking) {
-        throw new ResourceError(
-          'Resource cannot be deactivated while it has pending or approved future bookings',
-          409
+    for (let attempt = 1; attempt <= MAX_DEACTIVATION_ATTEMPTS; attempt += 1) {
+      try {
+        session.startTransaction();
+        const resource = await Resource.findOneAndUpdate(
+          { _id: id, isActive: true },
+          { $inc: { bookingVersion: 1 } },
+          { new: true, session }
         );
-      }
+        let deactivated;
+        if (!resource) {
+          const existing = await Resource.findById(id).session(session).lean();
+          if (!existing) throw new ResourceError('Resource not found', 404);
+          deactivated = existing;
+        } else {
+          const activeBooking = await Booking.findOne({
+            resourceId: id,
+            status: { $in: ACTIVE_BOOKING_STATUSES },
+            endAt: { $gt: new Date() },
+          })
+            .session(session)
+            .lean();
+          if (activeBooking) {
+            throw new ResourceError(
+              'Resource cannot be deactivated while it has pending or approved future bookings',
+              409
+            );
+          }
 
-      deactivated = await Resource.findOneAndUpdate(
-        { _id: id, isActive: true, bookingVersion: resource.bookingVersion },
-        { $set: { isActive: false } },
-        { new: true, runValidators: true, session }
-      );
+          deactivated = await Resource.findOneAndUpdate(
+            { _id: id, isActive: true, bookingVersion: resource.bookingVersion },
+            { $set: { isActive: false } },
+            { new: true, runValidators: true, session }
+          );
+          if (!deactivated) {
+            throw new ResourceError(
+              'Resource changed during deactivation; please retry',
+              409
+            );
+          }
+        }
+        await commitWithRetry(session);
+        return deactivated;
+      } catch (error) {
+        if (error.commitOutcomeUnknown) throw error;
+        if (typeof session.inTransaction !== 'function' || session.inTransaction()) {
+          await session.abortTransaction();
+        }
+        if (!isTransientTransactionError(error)) throw error;
+        if (attempt === MAX_DEACTIVATION_ATTEMPTS) {
+          throw new ResourceError(
+            'Resource deactivation could not be completed due to concurrent updates; please retry',
+            503
+          );
+        }
+      }
     }
-    await session.commitTransaction();
-    return deactivated;
-  } catch (error) {
-    await session.abortTransaction();
-    throw error;
   } finally {
     await session.endSession();
   }

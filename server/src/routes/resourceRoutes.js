@@ -6,6 +6,7 @@ import {
   list,
   update,
 } from '../controllers/resourceController.js';
+import { availability } from '../controllers/bookingController.js';
 import authenticate from '../middleware/authenticate.js';
 import authorizeRoles from '../middleware/authorizeRoles.js';
 import {
@@ -15,11 +16,21 @@ import {
   updateResourceValidation,
   validateResourceRequest,
 } from '../validators/resourceValidators.js';
+import {
+  availabilityValidation,
+  bookingIdValidation,
+} from '../validators/bookingValidators.js';
 
 const router = Router();
 
 router.use(authenticate);
 router.get('/', listResourcesValidation, validateResourceRequest, list);
+router.get(
+  '/:id/availability',
+  bookingIdValidation,
+  availabilityValidation,
+  availability
+);
 router.get('/:id', resourceIdValidation, validateResourceRequest, getById);
 router.post(
   '/',
