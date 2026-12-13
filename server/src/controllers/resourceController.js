@@ -1,4 +1,5 @@
 import {
+  activateResource,
   createResource,
   deactivateResource,
   getResource,
@@ -64,6 +65,15 @@ export async function update(req, res, next) {
 export async function deactivate(req, res, next) {
   try {
     const resource = await deactivateResource(req.params.id);
+    return res.status(200).json({ resource });
+  } catch (error) {
+    return sendError(error, next, res);
+  }
+}
+
+export async function activate(req, res, next) {
+  try {
+    const resource = await activateResource(req.params.id);
     return res.status(200).json({ resource });
   } catch (error) {
     return sendError(error, next, res);

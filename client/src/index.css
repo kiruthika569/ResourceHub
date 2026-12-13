@@ -72,6 +72,8 @@ a { color: inherit; }
 .button--secondary:hover:not(:disabled) { background: #f8f9fc; }
 .button--danger { color: white; background: #d34545; }
 .button--danger:hover:not(:disabled) { background: #b83535; }
+.button--success { color: white; background: #25804a; }
+.button--success:hover:not(:disabled) { background: #1d6b3c; }
 .button--small { min-height: 34px; padding: 0 10px; font-size: 11px; }
 .button-spinner, .spinner { width: 16px; height: 16px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .7s linear infinite; }
 .loading-state { display: flex; align-items: center; justify-content: center; gap: 11px; padding: 38px; color: var(--muted); font-size: 13px; }

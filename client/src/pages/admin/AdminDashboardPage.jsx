@@ -14,9 +14,14 @@ import { formatDateTime } from '../../utils/date'
 
 export default function AdminDashboardPage() {
   const [result, setResult] = useState(null)
+  const [refresh, setRefresh] = useState(0)
 
   useEffect(() => {
     let active = true
+    function refreshResourceStats() {
+      setRefresh((value) => value + 1)
+    }
+    window.addEventListener('resourcehub:resources-changed', refreshResourceStats)
     Promise.all([
       dashboardApi.get(),
       bookingsApi.list({ page: 1, limit: 5, status: 'pending' }),
@@ -25,8 +30,11 @@ export default function AdminDashboardPage() {
     }).catch((error) => {
       if (active) setResult({ error: getErrorMessage(error) })
     })
-    return () => { active = false }
-  }, [])
+    return () => {
+      active = false
+      window.removeEventListener('resourcehub:resources-changed', refreshResourceStats)
+    }
+  }, [refresh])
 
   if (!result) return <LoadingSpinner label="Loading administrator dashboard" />
   if (result.error) return <Alert>{result.error}</Alert>

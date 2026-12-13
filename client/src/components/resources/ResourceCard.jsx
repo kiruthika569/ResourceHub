@@ -4,7 +4,7 @@ import Button from '../common/Button'
 
 const typeLabels = { lab: 'Lab', 'seminar hall': 'Seminar hall', classroom: 'Classroom', equipment: 'Equipment', other: 'Other' }
 
-export default function ResourceCard({ resource, admin = false, onEdit, onDeactivate }) {
+export default function ResourceCard({ resource, admin = false, onEdit, onDeactivate, onActivate }) {
   return (
     <article className="resource-card">
       <div className="resource-card__top">
@@ -20,7 +20,9 @@ export default function ResourceCard({ resource, admin = false, onEdit, onDeacti
       {admin ? (
         <div className="resource-card__admin-actions">
           <Button type="button" variant="secondary" onClick={() => onEdit(resource)}>Edit</Button>
-          {resource.isActive && <Button type="button" variant="danger" onClick={() => onDeactivate(resource)}>Deactivate</Button>}
+          {resource.isActive
+            ? <Button type="button" variant="danger" onClick={() => onDeactivate(resource)}>Deactivate</Button>
+            : <Button type="button" variant="success" onClick={() => onActivate(resource)}>Activate</Button>}
         </div>
       ) : (
         <Link to={`/app/resources/${resource._id}`} className="resource-card__action button button--secondary">

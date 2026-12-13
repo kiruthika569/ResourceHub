@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import {
+  activate,
   create,
   deactivate,
   getById,
@@ -38,6 +39,13 @@ router.post(
   createResourceValidation,
   validateResourceRequest,
   create
+);
+router.patch(
+  '/:id/activate',
+  authorizeRoles('admin'),
+  resourceIdValidation,
+  validateResourceRequest,
+  activate
 );
 router.patch(
   '/:id',

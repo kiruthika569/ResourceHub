@@ -7,4 +7,5 @@ export const resourcesApi = {
   create: (resource) => api.post('/resources', resource),
   update: (id, resource) => api.patch(`/resources/${id}`, resource),
   deactivate: (id) => api.delete(`/resources/${id}`),
+  activate: (id) => api.patch(`/resources/${id}/activate`),
 }

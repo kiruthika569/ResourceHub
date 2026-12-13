@@ -102,6 +102,19 @@ export async function updateResource(id, fields) {
   return resource;
 }
 
+export async function activateResource(id) {
+  const resource = await Resource.findOneAndUpdate(
+    { _id: id, isActive: false },
+    { $set: { isActive: true }, $inc: { bookingVersion: 1 } },
+    { new: true, runValidators: true }
+  );
+  if (resource) return resource;
+
+  const existing = await Resource.findById(id).lean();
+  if (!existing) throw new ResourceError('Resource not found', 404);
+  throw new ResourceError('Resource is already active', 409);
+}
+
 export async function deactivateResource(id) {
   const session = await mongoose.startSession();
   try {

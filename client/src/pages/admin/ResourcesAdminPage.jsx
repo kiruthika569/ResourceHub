@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Plus, Search, SlidersHorizontal, X } from 'lucide-react'
 import { resourcesApi } from '../../api/resources'
 import { getErrorMessage } from '../../api/http'
@@ -75,12 +75,13 @@ export default function ResourcesAdminPage() {
   const [refresh, setRefresh] = useState(0)
   const [result, setResult] = useState(null)
   const [editing, setEditing] = useState(null)
-  const [deactivating, setDeactivating] = useState(null)
+  const [resourceAction, setResourceAction] = useState(null)
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState('')
   const [notice, setNotice] = useState('')
   const [actionError, setActionError] = useState('')
-  const [deactivateLoading, setDeactivateLoading] = useState(false)
+  const [resourceActionLoading, setResourceActionLoading] = useState(false)
+  const resourceActionLock = useRef(false)
   const params = useMemo(() => ({
     page,
     limit: 9,
@@ -124,22 +125,27 @@ export default function ResourcesAdminPage() {
     }
   }
 
-  async function deactivateResource() {
-    if (!deactivating) return
-    setDeactivateLoading(true)
+  async function confirmResourceAction() {
+    if (!resourceAction || resourceActionLock.current) return
+    resourceActionLock.current = true
+    const { resource, type } = resourceAction
+    setResourceActionLoading(true)
     setActionError('')
     try {
-      await resourcesApi.deactivate(deactivating._id)
-      setDeactivating(null)
-      setNotice('Resource deactivated.')
+      if (type === 'activate') await resourcesApi.activate(resource._id)
+      else await resourcesApi.deactivate(resource._id)
+      setResourceAction(null)
+      setNotice(type === 'activate' ? 'Resource activated and available for new bookings.' : 'Resource deactivated.')
       setRefresh((value) => value + 1)
+      if (type === 'activate') window.dispatchEvent(new Event('resourcehub:resources-changed'))
     } catch (error) {
       const message = getErrorMessage(error)
       setActionError(message)
-      setDeactivating(null)
+      setResourceAction(null)
       if (error.response?.status === 503) setRefresh((value) => value + 1)
     } finally {
-      setDeactivateLoading(false)
+      resourceActionLock.current = false
+      setResourceActionLoading(false)
     }
   }
 
@@ -162,13 +168,23 @@ export default function ResourcesAdminPage() {
       {!loading && !result?.error && resources.length === 0 && <div className="card"><EmptyState title="No resources found" description="Adjust the filters or add a new campus resource." action={<Button type="button" className="empty-action" onClick={() => setEditing({ ...emptyResource, _id: null })}>Add resource</Button>} /></div>}
       {!loading && !result?.error && resources.length > 0 && (
         <>
-          <div className="resource-grid">{resources.map((resource) => <ResourceCard key={resource._id} resource={resource} admin onEdit={(item) => { setEditing(item); setFormError('') }} onDeactivate={(item) => { setDeactivating(item); setActionError('') }} />)}</div>
+          <div className="resource-grid">{resources.map((resource) => <ResourceCard key={resource._id} resource={resource} admin onEdit={(item) => { setEditing(item); setFormError('') }} onDeactivate={(item) => { setResourceAction({ resource: item, type: 'deactivate' }); setActionError('') }} onActivate={(item) => { setResourceAction({ resource: item, type: 'activate' }); setActionError('') }} />)}</div>
           <Pagination pagination={pagination} onPageChange={setPage} />
         </>
       )}
       {editing && <ResourceFormDialog resource={editing._id ? editing : null} submitting={saving} error={formError} onClose={() => setEditing(null)} onSubmit={saveResource} />}
-      <ConfirmDialog open={Boolean(deactivating)} title="Deactivate this resource?" confirmLabel="Deactivate resource" danger loading={deactivateLoading} onConfirm={deactivateResource} onCancel={() => setDeactivating(null)}>
-        {deactivating && <p>{deactivating.name} will no longer be available for new bookings. Pending or approved future bookings prevent deactivation.</p>}
+      <ConfirmDialog
+        open={Boolean(resourceAction)}
+        title={resourceAction?.type === 'activate' ? 'Activate this resource?' : 'Deactivate this resource?'}
+        confirmLabel={resourceAction?.type === 'activate' ? 'Activate resource' : 'Deactivate resource'}
+        danger={resourceAction?.type === 'deactivate'}
+        loading={resourceActionLoading}
+        onConfirm={confirmResourceAction}
+        onCancel={() => setResourceAction(null)}
+      >
+        {resourceAction?.type === 'activate'
+          ? <p>{resourceAction.resource.name} will become available to students and faculty for new bookings.</p>
+          : resourceAction && <p>{resourceAction.resource.name} will no longer be available for new bookings. Pending or approved future bookings prevent deactivation.</p>}
       </ConfirmDialog>
     </>
   )

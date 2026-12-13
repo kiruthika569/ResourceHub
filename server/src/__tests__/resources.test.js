@@ -192,6 +192,96 @@ describe('resource discovery and authorization', () => {
 });
 
 describe('admin resource management', () => {
+  it('reactivates an inactive resource atomically without replacing its details or booking history', async () => {
+    const inactiveResource = {
+      ...resource,
+      isActive: false,
+      bookingVersion: 4,
+      description: 'Existing resource details',
+    };
+    const reactivated = { ...inactiveResource, isActive: true, bookingVersion: 5 };
+    Resource.findOneAndUpdate.mockResolvedValue(reactivated);
+    const response = await request(app)
+      .patch(`/api/resources/${validId}/activate`)
+      .set('Authorization', `Bearer ${tokenFor(admin)}`);
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ resource: reactivated });
+    expect(Resource.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: validId, isActive: false },
+      { $set: { isActive: true }, $inc: { bookingVersion: 1 } },
+      { new: true, runValidators: true }
+    );
+    expect(Booking.findOne).not.toHaveBeenCalled();
+  });
+
+  it('requires an administrator and validates activation resource IDs', async () => {
+    const unauthenticated = await request(app).patch(`/api/resources/${validId}/activate`);
+    const forbiddenStudent = await request(app)
+      .patch(`/api/resources/${validId}/activate`)
+      .set('Authorization', `Bearer ${tokenFor(student)}`);
+    const faculty = { ...student, role: 'faculty' };
+    User.findById.mockResolvedValue(faculty);
+    const forbiddenFaculty = await request(app)
+      .patch(`/api/resources/${validId}/activate`)
+      .set('Authorization', `Bearer ${tokenFor(faculty)}`);
+    User.findById.mockResolvedValue(admin);
+    const invalidId = await request(app)
+      .patch('/api/resources/not-an-id/activate')
+      .set('Authorization', `Bearer ${tokenFor(admin)}`);
+
+    expect(unauthenticated.status).toBe(401);
+    expect(forbiddenStudent.status).toBe(403);
+    expect(forbiddenFaculty.status).toBe(403);
+    expect(invalidId.status).toBe(400);
+    expect(Resource.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 for a missing resource and 409 for an already active resource', async () => {
+    const missingQuery = { lean: vi.fn().mockResolvedValue(null) };
+    Resource.findOneAndUpdate.mockResolvedValueOnce(null);
+    Resource.findById.mockReturnValueOnce(missingQuery);
+    const missing = await request(app)
+      .patch(`/api/resources/${validId}/activate`)
+      .set('Authorization', `Bearer ${tokenFor(admin)}`);
+
+    const activeQuery = { lean: vi.fn().mockResolvedValue(resource) };
+    Resource.findOneAndUpdate.mockResolvedValueOnce(null);
+    Resource.findById.mockReturnValueOnce(activeQuery);
+    const alreadyActive = await request(app)
+      .patch(`/api/resources/${validId}/activate`)
+      .set('Authorization', `Bearer ${tokenFor(admin)}`);
+
+    expect(missing.status).toBe(404);
+    expect(alreadyActive.status).toBe(409);
+    expect(alreadyActive.body.message).toMatch(/already active/i);
+  });
+
+  it('allows only one concurrent activation to change an inactive resource', async () => {
+    const inactiveResource = { ...resource, isActive: false, bookingVersion: 2 };
+    const reactivated = { ...inactiveResource, isActive: true, bookingVersion: 3 };
+    Resource.findOneAndUpdate
+      .mockResolvedValueOnce(reactivated)
+      .mockResolvedValueOnce(null);
+    Resource.findById.mockReturnValue({
+      lean: vi.fn().mockResolvedValue(reactivated),
+    });
+    const token = tokenFor(admin);
+
+    const [first, second] = await Promise.all([
+      request(app).patch(`/api/resources/${validId}/activate`).set('Authorization', `Bearer ${token}`),
+      request(app).patch(`/api/resources/${validId}/activate`).set('Authorization', `Bearer ${token}`),
+    ]);
+
+    expect([first.status, second.status].sort()).toEqual([200, 409]);
+    expect(Resource.findOneAndUpdate).toHaveBeenCalledTimes(2);
+    expect(Resource.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: validId, isActive: false },
+      { $set: { isActive: true }, $inc: { bookingVersion: 1 } },
+      { new: true, runValidators: true }
+    );
+  });
+
   it('creates valid resources and rejects invalid data or protected fields', async () => {
     Resource.create.mockResolvedValue(resource);
     const created = await request(app)
