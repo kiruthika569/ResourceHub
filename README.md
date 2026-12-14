@@ -575,6 +575,13 @@ This demonstrates the importance of independent verification beyond automated te
 
 ![Administrator Booking Management](docs/screenshots/admin-bookings.png)
 
+### MongoDB Database Integration
+
+ResourceHub uses MongoDB Atlas for persistent data storage.
+MongoDB Compass is used to inspect and verify stored application records.
+
+![MongoDB Bookings](docs/screenshots/mongodb.png)
+
 ## 16. CodeZero Integration
 
 The CodeZero VS Code extension was used throughout the development process to assist with architecture planning, implementation, testing, and debugging.
@@ -588,6 +595,8 @@ Five major documented activities include:
 5. Booking conflict management, dashboards, and concurrency bug resolution.
 
 AI-generated implementations were reviewed and independently tested using automated tests, live API requests, MongoDB Atlas integration, and browser-based verification.
+
+![CodeZero Planning](docs/screenshots/codezero.png)
 
 ## 17. Known Limitations
 
